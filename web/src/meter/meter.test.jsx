@@ -12,14 +12,14 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-it("keeps a measurement across SDK pages, freezes its waveform and saves new records after clearing", async () => {
+async function mountMeter() {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const track = { muted: false, readyState: "live", addEventListener: vi.fn(), stop: vi.fn() };
   const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
   const getUserMedia = vi.fn().mockResolvedValue(stream);
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia }, onLine: true });
-  let amplitude = 0.01;
+  const input = { amplitude: 0 };
   class MockAudioContext {
     state = "running";
     get currentTime() { return 1 + performance.now() / 1000; }
@@ -28,34 +28,93 @@ it("keeps a measurement across SDK pages, freezes its waveform and saves new rec
     close() { return Promise.resolve(); }
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
     createAnalyser() {
-      return { fftSize: 2048, getFloatTimeDomainData: (samples) => samples.fill(amplitude) };
+      return { fftSize: 2048, getFloatTimeDomainData: (samples) => samples.fill(input.amplitude) };
     }
   }
   vi.stubGlobal("AudioContext", MockAudioContext);
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  await act(async () => root.render(<App />));
+  return {
+    host, input, getUserMedia,
+    button: () => host.querySelector(".db-meter__controls button"),
+    async advance(ms) {
+      await act(async () => { vi.advanceTimersByTime(ms); });
+    },
+    async cleanup() {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+it("skips startup silence and gain ramp, then displays even quiet readings at 200 ms intervals", async () => {
+  const { host, button, input, advance, cleanup } = await mountMeter();
+  const reading = () => host.querySelector(".db-meter__reading").textContent;
+  const stats = () => Array.from(host.querySelectorAll(".db-meter__stats dd"), (dd) => dd.textContent);
   try {
-    await act(async () => root.render(<App />));
+    await act(async () => { button().click(); });
+    await advance(500);
+    input.amplitude = 0.000002;
+    await advance(200);
+    input.amplitude = 0.01;
+    await advance(100);
+    expect(stats()).toEqual(["-", "-", "-"]);
+    expect(host.querySelector(".waveframe__average-line")).toBeNull();
+    await advance(200);
+    expect(stats()).toEqual(["80", "80", "80"]);
+    input.amplitude = 0.001;
+    await advance(199);
+    expect(reading()).toBe("80 dB");
+    expect(stats()[0]).toBe("80");
+    await advance(1);
+    expect(reading()).toBe("60 dB");
+    expect(stats()[0]).toBe("60");
+    input.amplitude = 0;
+    await advance(200);
+    expect(stats()[0]).toBe("0");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("shares a measurement across slides and History, freezes the wave and records after clearing", async () => {
+  const { host, button, getUserMedia, input, advance, cleanup } = await mountMeter();
+  try {
     const navigate = async (path) => {
       await act(async () => { host.querySelector(`nav a[href="${path}"]`).click(); });
       expect(window.location.pathname).toBe(path);
     };
-    expect(host.querySelector(".waveframe")).toBeNull();
+    expect(host.querySelector('nav a[href="/waveform"]')).toBeNull();
     expect(host.querySelector(".meter-history")).toBeNull();
-    const button = () => host.querySelector(".db-meter__controls button");
+    const previous = host.querySelector(".meter-carousel__previous");
+    const next = host.querySelector(".meter-carousel__next");
+    expect(previous.disabled).toBe(true);
+    expect(next.disabled).toBe(false);
+    const toggle = button();
     await act(async () => { button().click(); });
     expect(button().textContent).toBe("Stop Measurement");
-    await act(async () => { vi.advanceTimersByTime(1000); });
-    await navigate("/waveform");
-    expect(host.querySelector(".db-meter")).toBeNull();
+    await advance(100);
+    input.amplitude = 0.01;
+    await advance(1300);
+    await act(async () => { next.click(); });
+    expect(window.location.pathname).toBe("/");
+    expect(previous.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
+    expect(host.querySelector('[aria-hidden="false"] .waveframe')).toBeTruthy();
+    expect(button()).toBe(toggle);
     expect(host.querySelector(".waveframe polyline").getAttribute("points")).not.toBe("");
     expect(host.querySelector(".waveframe__average-line").getAttribute("y1")).toBe("140");
-    amplitude = 0.1;
-    await act(async () => { vi.advanceTimersByTime(1000); });
+    input.amplitude = 0.1;
+    await advance(1000);
     expect(host.querySelector(".waveframe__average").textContent).toContain("97 dB");
     expect(Number(host.querySelector(".waveframe__average-line").getAttribute("y1"))).toBeCloseTo(41.54, 1);
     const frozen = host.querySelector(".waveframe").innerHTML;
+    await act(async () => { previous.click(); });
+    expect(host.querySelector('[aria-hidden="false"] .db-meter__dial')).toBeTruthy();
+    await act(async () => { next.click(); });
+    await navigate("/history");
     await navigate("/");
     expect(button().textContent).toBe("Stop Measurement");
     expect(getUserMedia).toHaveBeenCalledTimes(1);
@@ -64,15 +123,13 @@ it("keeps a measurement across SDK pages, freezes its waveform and saves new rec
     expect(host.querySelector(".meter-history details")).toBeNull();
     expect(host.querySelectorAll(".meter-history li")).toHaveLength(1);
     expect(host.querySelector(".meter-history li").textContent).toContain("Average: 97 dB");
-    await navigate("/waveform");
-    await act(async () => { vi.advanceTimersByTime(1000); });
-    expect(host.querySelector(".waveframe").innerHTML).toBe(frozen);
     await navigate("/");
+    expect(host.querySelector('[aria-hidden="false"] .waveframe')).toBeTruthy();
+    await advance(1000);
+    expect(host.querySelector(".waveframe").innerHTML).toBe(frozen);
     await act(async () => { button().click(); });
-    await navigate("/waveform");
     expect(host.querySelector(".waveframe polyline").getAttribute("points")).toBe("");
     expect(host.querySelector(".waveframe__average-line")).toBeNull();
-    await navigate("/");
     await act(async () => { button().click(); });
     await navigate("/history");
     expect(host.querySelectorAll(".meter-history li")).toHaveLength(2);
@@ -84,14 +141,13 @@ it("keeps a measurement across SDK pages, freezes its waveform and saves new rec
 
     await navigate("/");
     await act(async () => { button().click(); });
-    await act(async () => { vi.advanceTimersByTime(1000); });
+    await advance(1000);
     await act(async () => { button().click(); });
     await navigate("/history");
     expect(host.querySelectorAll(".meter-history li")).toHaveLength(1);
     expect(JSON.parse(localStorage.getItem("sound-meter:history"))).toHaveLength(1);
     expect(host.querySelector(".meter-history__clear").disabled).toBe(false);
   } finally {
-    await act(async () => root.unmount());
-    host.remove();
+    await cleanup();
   }
 });

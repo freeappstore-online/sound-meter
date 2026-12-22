@@ -9,6 +9,12 @@
   "id": "/",
   "scope": "/",
   "min_viewport_width": 320,
+  "permissions": [
+    {
+      "name": "microphone",
+      "reason": "microphone needed for measuring environmental sound"
+    }
+  ],
   "icons": [
     {
       "src": "/pwa-192x192.png",

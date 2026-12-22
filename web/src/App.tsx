@@ -15,7 +15,6 @@ function Icon({ d }: { d: string }) {
 
 const nav: NavItem[] = [
   { label: "Sound Meter", href: "/", title: "Sound Meter", icon: <Icon d="M3 18a10 10 0 1 1 18 0M12 14l5-6" /> },
-  { label: "Waveform", href: "/waveform", title: "Waveform · Sound Meter", icon: <Icon d="M2 12h4l3-9 5 18 3-9h5" /> },
   { label: "History", href: "/history", title: "History · Sound Meter", icon: <Icon d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2" /> },
 ];
 
