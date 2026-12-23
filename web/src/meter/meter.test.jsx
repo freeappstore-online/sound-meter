@@ -15,7 +15,10 @@ afterEach(() => {
 async function mountMeter() {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const track = { muted: false, readyState: "live", addEventListener: vi.fn(), stop: vi.fn() };
+  const track = {
+    muted: false, readyState: "live", addEventListener: vi.fn(), stop: vi.fn(),
+    getSettings: vi.fn(() => ({ autoGainControl: false, noiseSuppression: false })),
+  };
   const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
   const getUserMedia = vi.fn().mockResolvedValue(stream);
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia }, onLine: true });
@@ -37,7 +40,7 @@ async function mountMeter() {
   const root = createRoot(host);
   await act(async () => root.render(<App />));
   return {
-    host, input, getUserMedia,
+    host, input, getUserMedia, track,
     button: () => host.querySelector(".db-meter__controls button"),
     async advance(ms) {
       await act(async () => { vi.advanceTimersByTime(ms); });
@@ -79,7 +82,24 @@ it("skips startup silence and gain ramp, then displays even quiet readings at 20
   }
 });
 
-it("shares a measurement across slides and History, freezes the wave and records after clearing", async () => {
+it.each(["autoGainControl", "noiseSuppression"])("releases the microphone if %s is still enabled", async (setting) => {
+  const { host, button, getUserMedia, track, cleanup } = await mountMeter();
+  try {
+    track.getSettings.mockReturnValue({ [setting]: true });
+    await act(async () => { button().click(); });
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: { autoGainControl: { exact: false }, noiseSuppression: { exact: false }, echoCancellation: false },
+    });
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(button().textContent).toBe("Start Measurement");
+    expect(host.querySelector(".db-meter__message").textContent).toContain("Try a different microphone");
+    expect(JSON.parse(localStorage.getItem("sound-meter:history"))).toEqual([]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it("shares a measurement across slides, History and the chart, freezes the wave and records after clearing", async () => {
   const { host, button, getUserMedia, input, advance, cleanup } = await mountMeter();
   try {
     const navigate = async (path) => {
@@ -87,6 +107,7 @@ it("shares a measurement across slides and History, freezes the wave and records
       expect(window.location.pathname).toBe(path);
     };
     expect(host.querySelector('nav a[href="/waveform"]')).toBeNull();
+    expect(host.querySelector(".meter-screen footer").textContent).toContain("uncalibrated estimates");
     expect(host.querySelector(".meter-history")).toBeNull();
     const previous = host.querySelector(".meter-carousel__previous");
     const next = host.querySelector(".meter-carousel__next");
@@ -115,6 +136,9 @@ it("shares a measurement across slides and History, freezes the wave and records
     expect(host.querySelector('[aria-hidden="false"] .db-meter__dial')).toBeTruthy();
     await act(async () => { next.click(); });
     await navigate("/history");
+    await navigate("/sound-level-chart");
+    expect(host.querySelectorAll("tbody th[scope=row]")).toHaveLength(9);
+    expect(host.querySelector(".meter-screen footer")).toBeNull();
     await navigate("/");
     expect(button().textContent).toBe("Stop Measurement");
     expect(getUserMedia).toHaveBeenCalledTimes(1);

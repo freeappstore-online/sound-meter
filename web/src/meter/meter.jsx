@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import "./meter.css";
+import { pwa } from "../fas-capabilities/pwa";
+import SoundLevelChart from "./SoundLevelChart.jsx";
 import { appendWavePoint, waveCoordinates, waveY, formatTime, WAVE_WINDOW_MS } from "./measurement.js";
 
 const RED_START_DB = 90;
@@ -51,12 +53,14 @@ function closeSession(session) {
 }
 
 function micError(error) {
+  if (error.name === "OverconstrainedError") return MIC_PROCESSING_ERROR;
   if (error.name === "NotAllowedError") return "Unable to access the microphone. Please check your browser's microphone permissions.";
   if (error.name === "NotFoundError") return "No microphone found. Please connect one and try again.";
   return "Unable to start the microphone. Please check your device and try again.";
 }
 
 const EMPTY_STATS = { min: null, mean: null, max: null };
+const MIC_PROCESSING_ERROR = "This microphone cannot turn off automatic gain control or noise suppression. Try a different microphone or browser.";
 
 function powerToDb(power, offset) {
   if (power === null) return null;
@@ -150,12 +154,14 @@ export default function Meter({ path = "/", maxDb = 120, calibrationOffset = 120
   const [power, setPower] = useState(null);
   const [stats, setStats] = useState(EMPTY_STATS);
   const [status, setStatus] = useState("idle");
-  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
   const [wave, setWave] = useState(EMPTY_WAVE);
   const [showWave, setShowWave] = useState(false);
   const [history, setHistory] = useState(readHistory);
   const clearHistory = React.useCallback(() => setHistory([]), []);
   const active = useRef(null);
+
+  useEffect(() => pwa.addBusyGuard(() => active.current !== null), []);
 
   useEffect(() => {
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* Storage may be unavailable. */ }
@@ -185,26 +191,26 @@ export default function Meter({ path = "/", maxDb = 120, calibrationOffset = 120
     }
     setPower(null);
     setStatus("idle");
-    setError(message);
+    setMessage(message);
   }
 
   async function start() {
     if (active.current) return;
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!navigator.mediaDevices?.getUserMedia || !AudioContextClass) {
-      setError("Please open this page over HTTPS or localhost using a browser that supports microphones.");
+      setMessage("Please open this page over HTTPS or localhost using a browser that supports microphones.");
       return;
     }
 
     const session = { startedAt: Date.now(), startedClock: performance.now() };
     active.current = session;
     setStatus("pending");
-    setError("");
+    setMessage("");
     try {
       session.context = new AudioContextClass();
       // 在点击事件中恢复音频，同时申请权限。即使授权晚于取消，也要释放流。
       const capture = navigator.mediaDevices.getUserMedia({
-        audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+        audio: { autoGainControl: { exact: false }, noiseSuppression: { exact: false }, echoCancellation: false },
       }).then((stream) => {
         if (active.current === session) session.stream = stream;
         else stream.getTracks().forEach((track) => track.stop());
@@ -213,6 +219,14 @@ export default function Meter({ path = "/", maxDb = 120, calibrationOffset = 120
       if (active.current !== session) return;
 
       const track = session.stream.getAudioTracks()[0];
+      const settings = track.getSettings?.();
+      if (settings?.autoGainControl || settings?.noiseSuppression) {
+        stop(MIC_PROCESSING_ERROR);
+        return;
+      }
+      if (settings?.autoGainControl === undefined || settings?.noiseSuppression === undefined) {
+        setMessage("This browser cannot confirm that automatic gain control and noise suppression are both off.");
+      }
       track.addEventListener("ended", () => {
         if (active.current === session) stop("Microphone disconnected.");
       }, { once: true });
@@ -292,6 +306,7 @@ export default function Meter({ path = "/", maxDb = 120, calibrationOffset = 120
     }
   }
 
+  if (path === "/sound-level-chart") return <SoundLevelChart />;
   if (path === "/history") {
     return (
       <div className="meter-screen">
@@ -339,7 +354,7 @@ export default function Meter({ path = "/", maxDb = 120, calibrationOffset = 120
             {buttonText}
           </button>
           <p className="db-meter__message" role="status">
-            {error || (status === "pending" ? "Requesting microphone permission..." : "")}
+            {message || (status === "pending" ? "Requesting microphone permission..." : "")}
           </p>
         </div>
 
@@ -360,6 +375,9 @@ export default function Meter({ path = "/", maxDb = 120, calibrationOffset = 120
           </dl>
         </div>
       </section>
+      <footer className="mx-auto mt-6 max-w-prose border-t border-line pt-3 text-center text-sm text-muted">
+        Readings are uncalibrated estimates and cannot replace a professional sound level meter.
+      </footer>
     </div>
   );
 }

@@ -16,6 +16,7 @@ function Icon({ d }: { d: string }) {
 const nav: NavItem[] = [
   { label: "Sound Meter", href: "/", title: "Sound Meter", icon: <Icon d="M3 18a10 10 0 1 1 18 0M12 14l5-6" /> },
   { label: "History", href: "/history", title: "History · Sound Meter", icon: <Icon d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2" /> },
+  { label: "Sound Level Chart", href: "/sound-level-chart", title: "Sound Level Chart · Sound Meter", icon: <Icon d="M3 3v18h18M7 16v-4m5 4V8m5 8V4" /> },
 ];
 
 const settings: SettingDefinition[] = [
